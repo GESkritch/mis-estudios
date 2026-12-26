@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Mis Estudios</title>
+<meta name="claude:search" content="App de estudios para el celular, en español. Permite anotar horario, materias, apuntes, calificaciones con promedio, tareas y pruebas, cambiar colores y copiar un respaldo.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon-192.png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<style>
+:root{--acc:#4f46e5;--bg:#f4f5fa;--card:#fff;--tx:#181a24;--mut:#646b7e;--line:#e2e4ee;--bad:#c62828;--ok:#1b7f45;color-scheme:light}
+:root[data-theme="dark"]{--bg:#101118;--card:#1a1c27;--tx:#eef0f8;--mut:#9ba2b8;--line:#2c2f3f;--bad:#ff7b7b;--ok:#5fd694;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{background:var(--acc);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 14px}
+header h1{margin:0;font-size:1.3rem}header p{margin:2px 0 0;opacity:.85;font-size:.9rem}
+main{max-width:640px;margin:0 auto;padding:12px 16px calc(96px + env(safe-area-inset-bottom))}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;color:var(--mut);padding:8px 0;font:inherit;font-size:.75rem;cursor:pointer}
+nav button span{display:block;font-size:1.3rem}
+nav button.on{color:var(--tx);font-weight:700;box-shadow:inset 0 3px var(--acc)}
+h2{font-size:1rem;margin:20px 0 8px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c,var(--line));border-radius:12px;padding:12px;margin-bottom:8px;width:100%;text-align:left;color:inherit;font:inherit}
+button.card{cursor:pointer}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.sub{color:var(--mut);font-size:.85rem}
+.note{white-space:pre-wrap}
+.done .grow{text-decoration:line-through;opacity:.55}
+.big{font-size:1.4rem;font-weight:700}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.btn{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer}
+.btn.alt{background:var(--card);color:var(--tx);border:1px solid var(--line)}
+.btn.del{background:var(--bad)}
+.icon{background:none;border:0;color:var(--mut);font-size:1.1rem;padding:6px;cursor:pointer}
+.days{display:flex;gap:4px}.days button{flex:1;padding:8px 0;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--tx);font:inherit;cursor:pointer}
+.days button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.empty{color:var(--mut);text-align:center;padding:14px}
+input,select,textarea{width:100%;font:inherit;font-size:16px;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--tx)}
+input[type=color]{height:44px;padding:3px}
+input[type=checkbox]{width:22px;height:22px;flex:none}
+label{display:block;margin:10px 0;font-size:.85rem;color:var(--mut)}
+dialog{border:0;border-radius:16px;background:var(--card);color:var(--tx);width:min(92vw,440px);max-height:85vh;padding:18px}
+dialog::backdrop{background:#0008}
+.row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}
+.swatches{display:flex;gap:10px;flex-wrap:wrap}.swatches button{width:36px;height:36px;border-radius:50%;border:3px solid var(--card);cursor:pointer}
+.swatches button.on{outline:3px solid var(--tx)}
+</style>
+</head>
+<body>
+<header><h1 id="title">Mis Estudios</h1><p id="subtitle"></p></header>
+<main id="view"></main>
+<nav id="nav"></nav>
+<dialog id="dlg"></dialog>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<script>
+"use strict";
+const KEY = "mis-estudios-v1";
+const DAYS = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"];
+const ACCENTS = ["#4f46e5","#0f766e","#be185d","#b45309","#15803d","#1d4ed8","#7e22ce","#334155"];
+const TYPES = ["Tarea","Prueba","Examen","Trabajo","Otro"];
+const blank = () => ({ name:"", theme:"auto", accent:ACCENTS[0], min:1, max:7, pass:4,
+  subjects:[], classes:[], notes:[], grades:[], tasks:[] });
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const color = c => /^#[0-9a-f]{6}$/i.test(c) ? c : "#888888";
+const num = v => { const n = parseFloat(String(v).replace(",", ".")); return Number.isFinite(n) ? n : null; };
+const fmt = n => n === null ? "—" : (Math.round(n * 100) / 100).toLocaleString("es");
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const todayIndex = () => (new Date().getDay() + 6) % 7;
+const niceDate = s => s ? new Date(s + "T12:00").toLocaleDateString("es", { weekday:"short", day:"numeric", month:"short" }) : "Sin fecha";
+
+/* Acepta solo datos con la forma esperada (sirve para cargar y para importar). */
+function clean(raw) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.subjects)) return null;
+  const d = blank();
+  for (const k of ["name","theme","accent"]) if (typeof raw[k] === "string") d[k] = raw[k];
+  for (const k of ["min","max","pass"]) if (Number.isFinite(raw[k])) d[k] = raw[k];
+  for (const k of ["subjects","classes","notes","grades","tasks"])
+    d[k] = (Array.isArray(raw[k]) ? raw[k] : []).filter(x => x && typeof x === "object" && /^[a-z0-9]+$/i.test(x.id));
+  d.accent = color(d.accent);
+  /* Un respaldo dañado no debe producir promedios "NaN". */
+  d.grades = d.grades.map(g => ({ ...g,
+    value: Number.isFinite(g.value) ? g.value : null,
+    weight: Number.isFinite(g.weight) && g.weight > 0 ? g.weight : 0 }));
+  d.classes = d.classes.map(c => ({ ...c, day: Number(c.day) || 0 }));
+  return d;
+}
+
+let data = blank(), storageOk = true;
+try {
+  const saved = localStorage.getItem(KEY);
+  if (saved) {
+    const c = clean(JSON.parse(saved));
+    if (c) data = c; else throw new Error("formato");
+  }
+} catch (e) { storageOk = false; }
+
+function save() {
+  /* Si no se pudo leer lo guardado, no se sobrescribe. */
+  if (!storageOk) return;
+  try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { storageOk = false; }
+}
+
+let tab = "home", openSubject = null, day = todayIndex(), query = "";
+
+const subject = id => data.subjects.find(s => s.id === id);
+const byTime = (a, b) => String(a.start).localeCompare(String(b.start));
+const byDate = (a, b) => String(a.date || "9999").localeCompare(String(b.date || "9999"));
+
+/* Promedio ponderado. Sin porcentajes, todas las notas valen igual. */
+function stats(sid) {
+  const all = data.grades.filter(g => g.subject === sid);
+  const weighted = all.some(g => g.weight > 0);
+  let sum = 0, used = 0;
+  for (const g of all) {
+    if (g.value === null) continue;
+    const w = weighted ? (g.weight || 0) : 1;
+    sum += g.value * w; used += w;
+  }
+  const avg = used ? sum / used : null;
+  let need = null;
+  if (weighted) {
+    const total = all.reduce((t, g) => t + (g.weight || 0), 0);
+    const left = Math.max(100, total) - used;
+    if (left > 0) need = (data.pass * Math.max(100, total) - sum) / left;
+  }
+  return { avg, need, left: weighted ? Math.max(0, 100 - used) : null };
+}
+
+const empty = t => `<div class="empty">${t}</div>`;
+const head = (title, act, label = "+ Agregar") =>
+  `<h2>${title}${act ? `<button class="btn" data-act="${act}">${label}</button>` : ""}</h2>`;
+
+function classCard(c) {
+  const s = subject(c.subject) || {};
+  return `<button class="card" style="--c:${color(s.color)}" data-act="editClass" data-id="${c.id}">
+    <div class="grow"><b>${esc(s.name)}</b><div class="sub">${esc(c.start)}–${esc(c.end)}${c.room ? " · " + esc(c.room) : ""}</div></div></button>`;
+}
+function taskCard(t) {
+  const s = subject(t.subject) || {};
+  const late = !t.done && t.date && t.date < today();
+  return `<div class="card ${t.done ? "done" : ""}" style="--c:${s.color ? color(s.color) : "var(--line)"}">
+    <input type="checkbox" data-act="toggle" data-id="${t.id}" ${t.done ? "checked" : ""} aria-label="Hecha">
+    <div class="grow"><b>${esc(t.title)}</b><div class="sub ${late ? "bad" : ""}">${esc(t.type)} · ${esc(niceDate(t.date))}${late ? " · atrasada" : ""}${s.name ? " · " + esc(s.name) : ""}</div></div>
+    <button class="icon" data-act="editTask" data-id="${t.id}" aria-label="Editar">✏️</button></div>`;
+}
+function subjectCard(s) {
+  const { avg } = stats(s.id);
+  return `<button class="card" style="--c:${color(s.color)}" data-act="open" data-id="${s.id}">
+    <div class="grow"><b>${esc(s.name)}</b><div class="sub">${esc(s.teacher)}</div></div>
+    <span class="big ${avg === null ? "" : avg >= data.pass ? "ok" : "bad"}">${fmt(avg)}</span></button>`;
+}
+const noteCard = n => {
+  const s = subject(n.subject) || {};
+  return `<button class="card" style="--c:${color(s.color)}" data-act="editNote" data-id="${n.id}">
+    <div class="grow"><b>${esc(n.title)}</b><div class="sub">${esc(s.name)} · ${esc(niceDate(n.date))}</div><div class="note">${esc(n.body)}</div></div></button>`;
+};
+
+const views = {
+  home() {
+    const classes = data.classes.filter(c => c.day === todayIndex()).sort(byTime);
+    const tasks = data.tasks.filter(t => !t.done).sort(byDate).slice(0, 6);
+    return (data.subjects.length ? "" : `<div class="card"><div class="grow"><b>Para empezar</b><div class="sub">Crea tus materias. Después agrega horario, apuntes y notas.</div></div><button class="btn" data-act="newSubject">+ Materia</button></div>`)
+      + head("Clases de hoy") + (classes.map(classCard).join("") || empty("Hoy no tienes clases anotadas."))
+      + head("Pendientes", "newTask") + (tasks.map(taskCard).join("") || empty("No hay pendientes."))
+      + (data.subjects.length ? head("Promedios") + data.subjects.map(subjectCard).join("") : "");
+  },
+  schedule() {
+    const list = data.classes.filter(c => c.day === day).sort(byTime);
+    return head("Horario", "newClass")
+      + `<div class="days">${DAYS.map((d, i) => `<button class="${i === day ? "on" : ""}" data-act="day" data-id="${i}">${d}</button>`).join("")}</div><br>`
+      + (list.map(classCard).join("") || empty("No hay clases este día."));
+  },
+  subjects() {
+    const s = subject(openSubject);
+    if (!s) return head("Materias", "newSubject")
+      + (data.subjects.map(subjectCard).join("") || empty("Aún no hay materias."));
+    const st = stats(s.id);
+    const grades = data.grades.filter(g => g.subject === s.id);
+    let msg = "";
+    if (st.need !== null) msg = st.need > data.max ? `Ya no alcanza para ${fmt(data.pass)} con lo que queda.`
+      : st.need <= data.min ? "Ya tienes la materia aprobada." : `Necesitas un ${fmt(Math.ceil(st.need * 10 - 1e-9) / 10)} en el ${fmt(st.left)}% que falta para aprobar.`;
+    return `<p><button class="btn alt" data-act="back">← Materias</button></p>
+      <div class="card" style="--c:${color(s.color)}"><div class="grow"><b>${esc(s.name)}</b><div class="sub">${esc([s.teacher, s.room].filter(Boolean).join(" · "))}</div>
+        <div>Promedio: <span class="big ${st.avg === null ? "" : st.avg >= data.pass ? "ok" : "bad"}">${fmt(st.avg)}</span></div><div class="sub">${esc(msg)}</div></div>
+        <button class="icon" data-act="editSubject" data-id="${s.id}" aria-label="Editar materia">✏️</button></div>`
+      + head("Calificaciones", "newGrade")
+      + (grades.map(g => `<button class="card" data-act="editGrade" data-id="${g.id}"><div class="grow"><b>${esc(g.title)}</b><div class="sub">${g.weight ? "Vale " + fmt(g.weight) + "%" : "Sin porcentaje"}</div></div>
+          <span class="big ${g.value === null ? "" : g.value >= data.pass ? "ok" : "bad"}">${fmt(g.value)}</span></button>`).join("") || empty("Sin calificaciones."))
+      + head("Apuntes", "newNote") + (data.notes.filter(n => n.subject === s.id).sort(byDate).reverse().map(noteCard).join("") || empty("Sin apuntes."))
+      + head("Tareas y pruebas", "newTask") + (data.tasks.filter(t => t.subject === s.id).sort(byDate).map(taskCard).join("") || empty("Nada anotado."));
+  },
+  notes() {
+    return head("Apuntes", "newNote")
+      + `<input type="search" id="search" placeholder="Buscar en los apuntes" value="${esc(query)}" aria-label="Buscar"><br><br><div id="results">${noteList()}</div>`;
+  },
+  tasks() {
+    const pending = data.tasks.filter(t => !t.done).sort(byDate), done = data.tasks.filter(t => t.done).sort(byDate);
+    return head("Pendientes", "newTask") + (pending.map(taskCard).join("") || empty("No hay pendientes."))
+      + (done.length ? head("Hechas") + done.map(taskCard).join("") : "");
+  },
+  settings() {
+    return head("Colores")
+      + `<div class="swatches">${ACCENTS.map(c => `<button style="background:${c}" class="${c === data.accent ? "on" : ""}" data-act="accent" data-id="${c}" aria-label="Color ${c}"></button>`).join("")}</div>
+      <label>Otro color<input type="color" data-set="accent" value="${color(data.accent)}"></label>
+      <label>Modo<select data-set="theme">${[["auto","Automático"],["light","Claro"],["dark","Oscuro"]].map(([v, t]) => `<option value="${v}" ${v === data.theme ? "selected" : ""}>${t}</option>`).join("")}</select></label>`
+      + head("Tu nombre") + `<input data-set="name" value="${esc(data.name)}" placeholder="Nombre" aria-label="Nombre">`
+      + head("Escala de notas")
+      + [["min","Nota mínima"],["max","Nota máxima"],["pass","Nota para aprobar"]].map(([k, t]) => `<label>${t}<input type="number" step="any" data-set="${k}" value="${data[k]}"></label>`).join("")
+      + head("Respaldo") + `<p class="sub">Los datos se guardan solo en este celular. Guarda un respaldo de vez en cuando.</p>
+      <div class="row" style="justify-content:flex-start"><button class="btn" data-act="export">Guardar copia</button><button class="btn alt" data-act="copy">Copiar</button>
+      <button class="btn alt" data-act="import">Restaurar archivo</button><button class="btn alt" data-act="paste">Pegar respaldo</button><button class="btn del" data-act="wipe">Borrar todo</button></div>`;
+  }
+};
+
+function noteList() {
+  const q = query.toLowerCase();
+  const list = data.notes.filter(n => (n.title + " " + n.body + " " + (subject(n.subject)?.name || "")).toLowerCase().includes(q)).sort(byDate).reverse();
+  return list.map(noteCard).join("") || empty(q ? "Sin resultados." : "Aún no hay apuntes.");
+}
+
+const TABS = [["home","🏠","Inicio"],["schedule","🗓️","Horario"],["subjects","📚","Materias"],["notes","📝","Apuntes"],["tasks","✅","Tareas"],["settings","⚙️","Ajustes"]];
+const dark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyTheme() {
+  const root = document.documentElement;
+  root.dataset.theme = data.theme === "auto" ? (dark.matches ? "dark" : "light") : data.theme;
+  root.style.setProperty("--acc", color(data.accent));
+  /* Texto blanco o negro según lo claro que sea el color elegido. */
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(color(data.accent).slice(i, i + 2), 16));
+  const light = r * .299 + g * .587 + b * .114 > 160;
+  $("header").style.color = light ? "#111" : "#fff";
+  for (const el of document.querySelectorAll(".btn:not(.alt):not(.del), .days .on")) el.style.color = light ? "#111" : "#fff";
+}
+
+function render() {
+  $("#view").innerHTML = views[tab]();
+  $("#nav").innerHTML = TABS.map(([id, icon, label]) => `<button class="${id === tab ? "on" : ""}" data-act="tab" data-id="${id}"><span>${icon}</span>${label}</button>`).join("");
+  $("#title").textContent = data.name ? "Hola, " + data.name : "Mis Estudios";
+  $("#subtitle").textContent = storageOk ? new Date().toLocaleDateString("es", { weekday:"long", day:"numeric", month:"long" })
+    : "⚠️ No se puede guardar en este navegador";
+  applyTheme();
+}
+
+/* ---------- Formularios ---------- */
+const dlg = $("#dlg");
+
+function field(f, v) {
+  const [key, label, type = "text", opts] = f;
+  if (type === "select") return `<label>${label}<select name="${key}">${opts.map(([val, t]) => `<option value="${esc(val)}" ${String(val) === String(v) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+  if (type === "textarea") return `<label>${label}<textarea name="${key}" rows="8">${esc(v)}</textarea></label>`;
+  return `<label>${label}<input name="${key}" type="${type}" value="${esc(v)}" ${opts || ""}></label>`;
+}
+
+function ask(title, body, ok, onOk, onDelete) {
+  dlg.innerHTML = `<form novalidate><h2>${title}</h2>${body}<p class="bad" id="err"></p><div class="row">
+    ${onDelete ? `<button type="button" class="btn del" id="del">Borrar</button>` : ""}
+    <button type="button" class="btn alt" id="cancel">Cancelar</button>${ok ? `<button type="submit" class="btn">${ok}</button>` : ""}</div></form>`;
+  const form = dlg.querySelector("form");
+  const submit = e => {
+    e.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const error = onOk && onOk(values);
+    if (error) { $("#err").textContent = error; return; }
+    dlg.close(); save(); render();
+  };
+  form.onsubmit = submit;
+  /* Algunos visores bloquean el envío de formularios: se usa también el clic. */
+  const okButton = form.querySelector("[type=submit]");
+  if (okButton) okButton.onclick = submit;
+  $("#cancel").onclick = () => dlg.close();
+  if (onDelete) $("#del").onclick = e => {
+    if (e.target.dataset.sure) { onDelete(); dlg.close(); save(); render(); }
+    else { e.target.dataset.sure = 1; e.target.textContent = "¿Seguro? Toca otra vez"; }
+  };
+  if (!dlg.open) dlg.showModal();
+  applyTheme();
+}
+
+function editor(list, title, fields, item, check, extraDelete) {
+  const isNew = !item.id;
+  ask((isNew ? "Agregar " : "Editar ") + title, fields.map(f => field(f, item[f[0]] ?? "")).join(""), "Guardar",
+    values => {
+      const error = check(values);
+      if (error) return error;
+      if (isNew) data[list].push({ ...item, ...values, id: uid() });
+      else Object.assign(item, values);
+    },
+    isNew ? null : () => { data[list] = data[list].filter(x => x !== item); extraDelete && extraDelete(); });
+}
+
+const subjectOptions = none => [...(none ? [["", "Ninguna"]] : []), ...data.subjects.map(s => [s.id, s.name])];
+const needSubject = () => {
+  if (data.subjects.length) return false;
+  ask("Primero crea una materia", "<p>Las clases, apuntes y notas van dentro de una materia.</p>", "Crear materia", () => { setTimeout(() => forms.subject()); });
+  return true;
+};
+const required = (v, key, msg) => { v[key] = v[key].trim(); return v[key] ? "" : msg; };
+
+const forms = {
+  subject(item = { color: ACCENTS[data.subjects.length % ACCENTS.length] }) {
+    editor("subjects", "materia", [["name","Nombre"],["teacher","Profesor o profesora"],["room","Sala"],["color","Color","color"]], item,
+      v => required(v, "name", "Escribe el nombre."),
+      () => {
+        for (const k of ["classes","notes","grades"]) data[k] = data[k].filter(x => x.subject !== item.id);
+        for (const t of data.tasks) if (t.subject === item.id) t.subject = "";
+        openSubject = null;
+      });
+  },
+  class(item) {
+    if (needSubject()) return;
+    item ||= { subject: openSubject || data.subjects[0].id, day, start:"08:00", end:"09:30" };
+    editor("classes", "clase", [["subject","Materia","select",subjectOptions()],["day","Día","select",DAYS.map((d, i) => [i, d])],["start","Empieza","time"],["end","Termina","time"],["room","Sala"]], item,
+      v => { v.day = Number(v.day); if (!v.start || !v.end || v.end <= v.start) return "La hora de término debe ser después del inicio."; day = v.day; });
+  },
+  note(item) {
+    if (needSubject()) return;
+    item ||= { subject: openSubject || data.subjects[0].id, date: today() };
+    editor("notes", "apunte", [["title","Título"],["subject","Materia","select",subjectOptions()],["date","Fecha","date"],["body","Apunte","textarea"]], item,
+      v => required(v, "title", "Escribe un título."));
+  },
+  grade(item) {
+    item ||= { subject: openSubject, value: null, weight: 0 };
+    const shown = { ...item, value: item.value ?? "", weight: item.weight || "" };
+    const isNew = !item.id;
+    ask(isNew ? "Agregar calificación" : "Editar calificación",
+      [["title","Evaluación (ej.: Prueba 1)"],["value",`Nota (${data.min} a ${data.max}). Vacía si aún no la tienes`,"text",'inputmode="decimal"'],["weight","Porcentaje que vale (opcional)","text",'inputmode="decimal"']]
+        .map(f => field(f, shown[f[0]] ?? "")).join(""), "Guardar",
+      v => {
+        const value = v.value.trim() ? num(v.value) : null, weight = v.weight.trim() ? num(v.weight) : 0;
+        if (!v.title.trim()) return "Escribe el nombre de la evaluación.";
+        if (v.value.trim() && (value === null || value < data.min || value > data.max)) return `La nota debe estar entre ${data.min} y ${data.max}.`;
+        if (weight === null || weight < 0 || weight > 100) return "El porcentaje debe estar entre 0 y 100.";
+        const out = { title: v.title.trim(), value, weight };
+        if (isNew) data.grades.push({ ...item, ...out, id: uid() }); else Object.assign(item, out);
+      },
+      isNew ? null : () => { data.grades = data.grades.filter(x => x !== item); });
+  },
+  task(item) {
+    item ||= { subject: openSubject || "", type:"Tarea", date: today(), done:false };
+    editor("tasks", "tarea", [["title","¿Qué hay que hacer?"],["type","Tipo","select",TYPES.map(t => [t, t])],["subject","Materia","select",subjectOptions(true)],["date","Fecha","date"]], item,
+      v => required(v, "title", "Escribe qué hay que hacer."));
+  }
+};
+
+function restore(text) {
+  let c = null;
+  try { c = clean(JSON.parse(text)); } catch (e) {}
+  if (!c) return "Ese texto no es un respaldo válido.";
+  data = c; openSubject = null; storageOk = true;
+}
+
+const find = (list, id) => data[list].find(x => x.id === id);
+const actions = {
+  tab: id => { tab = id; openSubject = null; window.scrollTo(0, 0); },
+  open: id => { tab = "subjects"; openSubject = id; window.scrollTo(0, 0); },
+  back: () => { openSubject = null; },
+  day: id => { day = Number(id); },
+  accent: id => { data.accent = id; save(); },
+  toggle: id => { const t = find("tasks", id); t.done = !t.done; save(); },
+  newSubject: () => forms.subject(), editSubject: id => forms.subject(find("subjects", id)),
+  newClass: () => forms.class(), editClass: id => forms.class(find("classes", id)),
+  newNote: () => forms.note(), editNote: id => forms.note(find("notes", id)),
+  newGrade: () => forms.grade(), editGrade: id => forms.grade(find("grades", id)),
+  newTask: () => forms.task(), editTask: id => forms.task(find("tasks", id)),
+  export: async () => {
+    const filename = "mis-estudios-" + today() + ".json", text = JSON.stringify(data);
+    /* Dentro de claude.ai la descarga pasa por el visor. */
+    if (window.claude?.use) {
+      try {
+        const downloads = await window.claude.use("downloads");
+        if (!downloads) throw new Error("no disponible");
+        await downloads.save({ filename, data: text });
+      } catch (e) { ask("No se descargó", "<p>Usa el botón Copiar para guardar el respaldo.</p>", ""); }
+      return;
+    }
+    /* En iPhone, "Compartir" permite guardar el respaldo en Archivos. */
+    const file = new File([text], filename, { type:"application/json" });
+    if (navigator.canShare?.({ files:[file] })) {
+      try { await navigator.share({ files:[file] }); return; }
+      catch (e) { if (e.name === "AbortError") return; }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type:"application/json" }));
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  },
+  copy: () => {
+    const show = () => ask("Copia este texto", `<textarea rows="8" readonly>${esc(JSON.stringify(data))}</textarea>`, "");
+    navigator.clipboard?.writeText(JSON.stringify(data)).then(() => ask("Respaldo copiado", "<p>Pégalo en un lugar seguro, por ejemplo un correo para ti.</p>", ""), show) ?? show();
+  },
+  import: () => $("#file").click(),
+  paste: () => ask("Pegar respaldo", `<p class="sub">Reemplaza todo lo que hay ahora.</p><textarea name="text" rows="8"></textarea>`, "Restaurar", v => restore(v.text)),
+  wipe: () => ask("Borrar todo", "<p>Se eliminan materias, horario, apuntes, notas y tareas.</p>", "Sí, borrar", () => { data = blank(); storageOk = true; openSubject = null; })
+};
+
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  actions[el.dataset.act](el.dataset.id);
+  if (!dlg.open) render();
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "search") { query = e.target.value; $("#results").innerHTML = noteList(); }
+});
+document.addEventListener("change", e => {
+  const key = e.target.dataset.set;
+  if (!key) return;
+  if (["min","max","pass"].includes(key)) {
+    const next = { min: data.min, max: data.max, pass: data.pass, [key]: num(e.target.value) };
+    if (next[key] !== null && next.min < next.max && next.pass >= next.min && next.pass <= next.max) data[key] = next[key];
+  } else data[key] = e.target.value.trim();
+  save(); render();
+});
+$("#file").addEventListener("change", async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const text = await file.text();
+  e.target.value = "";
+  ask("Restaurar respaldo", "<p>Esto reemplaza todo lo que hay ahora.</p>", "Restaurar", () => restore(text));
+});
+dark.addEventListener("change", applyTheme);
+
+render();
+/* Pide al teléfono que no borre los datos guardados. */
+navigator.storage?.persist?.().catch(() => {});
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
