@@ -71,6 +71,7 @@ dialog{width:min(94vw,720px);max-height:92vh;padding:0 18px 18px}
 .bar h2{flex:1;margin:0}
 dialog textarea{min-height:11em}
 @media (max-width:640px){dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border-radius:0}}
+.when{font-size:.8rem;font-weight:700;color:var(--mut);margin:8px 2px 4px}.when.urgent{color:var(--bad)}
 </style>
 </head>
 <body>
@@ -82,12 +83,12 @@ dialog textarea{min-height:11em}
 <script>
 "use strict";
 const KEY = "mis-estudios-v1";
-const VERSION = "1.3";
+const VERSION = "1.4";
 const DAYS = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"];
 const ACCENTS = ["#4f46e5","#0f766e","#be185d","#b45309","#15803d","#1d4ed8","#7e22ce","#334155"];
 const TYPES = ["Tarea","Prueba","Examen","Trabajo","Otro"];
 const blank = () => ({ name:"", theme:"auto", accent:ACCENTS[0], min:1, max:7, pass:4, prefMod:0, borrados:{},
-  subjects:[], classes:[], notes:[], grades:[], tasks:[] });
+  subjects:[], classes:[], notes:[], grades:[], tasks:[], contacts:[], docs:[], remind1:7, remind2:2 });
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
@@ -104,8 +105,8 @@ function clean(raw) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.subjects)) return null;
   const d = blank();
   for (const k of ["name","theme","accent"]) if (typeof raw[k] === "string") d[k] = raw[k];
-  for (const k of ["min","max","pass"]) if (Number.isFinite(raw[k])) d[k] = raw[k];
-  for (const k of ["subjects","classes","notes","grades","tasks"])
+  for (const k of ["min","max","pass","remind1","remind2"]) if (Number.isFinite(raw[k])) d[k] = raw[k];
+  for (const k of ["subjects","classes","notes","grades","tasks","contacts","docs"])
     d[k] = (Array.isArray(raw[k]) ? raw[k] : []).filter(x => x && typeof x === "object" && /^[a-z0-9]+$/i.test(x.id));
   d.accent = color(d.accent);
   if (Number.isFinite(raw.prefMod)) d.prefMod = raw.prefMod;
@@ -137,8 +138,8 @@ function persist() {
 
 /* ---------- Respaldo automático y cifrado en un repositorio privado de GitHub ---------- */
 const SYNC_KEY = "mis-estudios-sync";
-const LISTS = ["subjects","classes","notes","grades","tasks"];
-const PREFS = ["name","theme","accent","min","max","pass"];
+const LISTS = ["subjects","classes","notes","grades","tasks","contacts","docs"];
+const PREFS = ["name","theme","accent","min","max","pass","remind1","remind2"];
 let sync = null, syncState = "", busy = false, again = false, timer = 0;
 try { sync = JSON.parse(localStorage.getItem(SYNC_KEY)); } catch (e) {}
 
@@ -290,6 +291,48 @@ function stats(sid) {
 }
 
 const empty = t => `<div class="empty">${t}</div>`;
+
+const daysLeft = date => Math.round((new Date(date + "T12:00") - new Date(today() + "T12:00")) / 864e5);
+const whenText = n => n < 0 ? "Atrasada" : n === 0 ? "Es hoy" : n === 1 ? "Es mañana" : `Faltan ${n} días`;
+/* Pendientes con fecha que entran en el primer aviso, más los atrasados. */
+const upcoming = () => data.tasks.filter(t => !t.done && t.date && daysLeft(t.date) <= data.remind1).sort(byDate);
+function soonList() {
+  return upcoming().map(t => {
+    const n = daysLeft(t.date), urgent = n <= data.remind2;
+    return `<div class="when ${urgent ? "urgent" : ""}">${urgent ? "🔔 " : ""}${whenText(n)}</div>` + taskCard(t);
+  }).join("") || empty(`Nada en los próximos ${data.remind1} días.`);
+}
+
+/* El formato de calendario no admite líneas de más de 75 bytes: se continúan con un espacio. */
+function fold(line) {
+  let out = "", size = 0;
+  for (const ch of line) {
+    const bytes = new TextEncoder().encode(ch).length;
+    if (size + bytes > 75) { out += "\r\n "; size = 1; }
+    out += ch; size += bytes;
+  }
+  return out;
+}
+
+/* Archivo de calendario: el iPhone avisa aunque la app esté cerrada. */
+function calendar() {
+  const text = v => String(v ?? "").replace(/\\/g, "\\\\").replace(/([,;])/g, "\\$1").replace(/\r?\n/g, "\\n");
+  const day = d => d.replace(/-/g, "");
+  const now = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mis Estudios//ES"];
+  for (const t of data.tasks.filter(x => !x.done && x.date && x.date >= today())) {
+    const next = new Date(t.date + "T12:00"); next.setDate(next.getDate() + 1);
+    const title = text([t.type, t.title, subject(t.subject)?.name].filter(Boolean).join(" · "));
+    lines.push("BEGIN:VEVENT", `UID:${t.id}@mis-estudios`, `DTSTAMP:${now}`, `DTSTART;VALUE=DATE:${day(t.date)}`,
+      `DTEND;VALUE=DATE:${day(next.toISOString().slice(0, 10))}`, `SUMMARY:${title}`);
+    /* Aviso a las 9:00, tantos días antes. */
+    for (const n of new Set([data.remind1, data.remind2]))
+      lines.push("BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${title}`, `TRIGGER:${n > 0 ? "-PT" + (n * 24 - 9) + "H" : "PT9H"}`, "END:VALARM");
+    lines.push("END:VEVENT");
+  }
+  lines.push("END:VCALENDAR");
+  return lines.map(fold).join("\r\n") + "\r\n";
+}
 const head = (title, act, label = "+ Agregar") =>
   `<h2>${title}${act ? `<button class="btn" data-act="${act}">${label}</button>` : ""}</h2>`;
 
@@ -315,13 +358,13 @@ function subjectCard(s) {
 const noteCard = n => {
   const s = subject(n.subject) || {};
   return `<button class="card" style="--c:${color(s.color)}" data-act="editNote" data-id="${n.id}">
-    <div class="grow"><b>${esc(n.title)}</b><div class="sub">${esc(s.name)} · ${esc(niceDate(n.date))}</div><div class="note">${esc(n.body)}</div></div></button>`;
+    <div class="grow"><b>${esc(n.title)}</b><div class="sub">${esc(s.name || "Nota general")} · ${esc(niceDate(n.date))}</div><div class="note">${esc(n.body)}</div></div></button>`;
 };
 
 const views = {
   home() {
     const classes = data.classes.filter(c => c.day === todayIndex()).sort(byTime);
-    const tasks = data.tasks.filter(t => !t.done).sort(byDate).slice(0, 6);
+    const tasks = data.tasks.filter(t => !t.done && !upcoming().includes(t)).sort(byDate).slice(0, 4);
     return (data.subjects.length ? "" : `<div class="card"><div class="grow"><b>Para empezar</b><div class="sub">Crea tus materias. Después agrega horario, apuntes y notas.</div></div><button class="btn" data-act="newSubject">+ Materia</button></div>`)
       + (() => {
           const avgs = data.subjects.map(s => stats(s.id).avg).filter(a => a !== null);
@@ -330,7 +373,8 @@ const views = {
             .map(([id, n, t]) => `<button data-act="tab" data-id="${id}"><b>${n}</b>${t}</button>`).join("")}</div>`;
         })()
       + head("Clases de hoy") + (classes.map(classCard).join("") || empty("Hoy no tienes clases anotadas."))
-      + head("Pendientes", "newTask") + (tasks.map(taskCard).join("") || empty("No hay pendientes."))
+      + head(`Próximos ${data.remind1} días`, "newTask") + soonList()
+      + (tasks.length ? head("Más adelante") + tasks.map(taskCard).join("") : "")
       + (data.subjects.length ? head("Promedios") + data.subjects.map(subjectCard).join("") : "");
   },
   schedule() {
@@ -359,18 +403,31 @@ const views = {
       + head("Tareas y pruebas", "newTask") + (data.tasks.filter(t => t.subject === s.id).sort(byDate).map(taskCard).join("") || empty("Nada anotado."));
   },
   notes() {
-    return `<button class="link" data-act="tab" data-id="more">‹ Más</button>` + head("Apuntes", "newNote")
+    return `<button class="link" data-act="tab" data-id="more">‹ Más</button>` + head("Notas y apuntes", "newNote")
       + `<input type="search" id="search" placeholder="Buscar en los apuntes" value="${esc(query)}" aria-label="Buscar"><br><br><div id="results">${noteList()}</div>`;
   },
   tasks() {
     const pending = data.tasks.filter(t => !t.done).sort(byDate), done = data.tasks.filter(t => t.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
-    return head("Pendientes", "newTask") + (pending.map(taskCard).join("") || empty("No hay pendientes."))
+    return (upcoming().length ? `<p><button class="btn alt" data-act="calendar">🔔 Poner avisos en el calendario</button></p>` : "")
+      + head("Pendientes", "newTask") + (pending.map(taskCard).join("") || empty("No hay pendientes."))
       + (done.length ? head("Hechas") + done.map(taskCard).join("") : "");
   },
   more() {
     const row = (id, text, info = "") => `<button data-act="tab" data-id="${id}">${text}<span>${info} ›</span></button>`;
-    return head("Más") + `<div class="menu">${row("notes", "Apuntes", data.notes.length)}${row("settings", "Ajustes y respaldo")}</div>
+    return head("Más") + `<div class="menu">${row("notes", "Notas y apuntes", data.notes.length)}${row("contacts", "Contactos", data.contacts.length)}${row("docs", "Documentos", data.docs.length)}${row("settings", "Ajustes y respaldo")}</div>
       <p class="empty">Mis Estudios · versión ${VERSION}</p>`;
+  },
+  contacts() {
+    return `<button class="link" data-act="tab" data-id="more">‹ Más</button>` + head("Contactos", "newContact")
+      + ([...data.contacts].sort((a, b) => String(a.title).localeCompare(String(b.title), "es")).map(c => `<button class="card" data-act="editContact" data-id="${c.id}">
+        <div class="grow"><b>${esc(c.title)}</b><div class="sub">${[c.role, c.phone, c.mail].filter(Boolean).map(esc).join(" · ")}</div></div></button>`).join("") || empty("Sin contactos."));
+  },
+  docs() {
+    return `<button class="link" data-act="tab" data-id="more">‹ Más</button>` + head("Documentos", "newDoc")
+      + `<p class="sub">Pega el enlace de tu archivo de Google Drive o iCloud.</p>`
+      + (data.docs.map(d => `<div class="card"><div class="grow"><b>${esc(d.title)}</b><div class="sub">${esc(subject(d.subject)?.name)}</div></div>
+        ${/^https:\/\//i.test(d.url) ? `<a class="btn" style="text-decoration:none;color:#fff" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Abrir</a>` : ""}
+        <button class="btn alt" data-act="editDoc" data-id="${d.id}">Editar</button></div>`).join("") || empty("Sin documentos."));
   },
   settings() {
     return `<button class="link" data-act="tab" data-id="more">‹ Más</button>` + head("Colores")
@@ -378,6 +435,9 @@ const views = {
       <label>Otro color<input type="color" data-set="accent" value="${color(data.accent)}"></label>
       <label>Modo<select data-set="theme">${[["auto","Automático"],["light","Claro"],["dark","Oscuro"]].map(([v, t]) => `<option value="${v}" ${v === data.theme ? "selected" : ""}>${t}</option>`).join("")}</select></label>`
       + head("Tu nombre") + `<input data-set="name" value="${esc(data.name)}" placeholder="Nombre" aria-label="Nombre">`
+      + head("Avisos")
+      + [["remind1","Primer aviso (días antes)"],["remind2","Último aviso (días antes)"]].map(([k, t]) => `<label>${t}<input type="number" inputmode="numeric" min="0" max="60" data-set="${k}" value="${data[k]}"></label>`).join("")
+      + `<p class="sub">Para que el iPhone avise con la app cerrada, toca este botón cada vez que agregues pendientes.</p><button class="btn alt" data-act="calendar">🔔 Poner avisos en el calendario</button>`
       + head("Escala de notas")
       + [["min","Nota mínima"],["max","Nota máxima"],["pass","Nota para aprobar"]].map(([k, t]) => `<label>${t}<input type="number" step="any" data-set="${k}" value="${data[k]}"></label>`).join("")
       + head("Respaldo automático") + (sync
@@ -413,7 +473,7 @@ function applyTheme() {
 
 function render() {
   $("#view").innerHTML = views[tab]();
-  $("#nav").innerHTML = TABS.map(([id, shape, label]) => `<button class="${id === tab || (id === "more" && (tab === "notes" || tab === "settings")) ? "on" : ""}" data-act="tab" data-id="${id}">${icon(shape)}${label}</button>`).join("");
+  $("#nav").innerHTML = TABS.map(([id, shape, label]) => `<button class="${id === tab || (id === "more" && ["notes","contacts","docs","settings"].includes(tab)) ? "on" : ""}" data-act="tab" data-id="${id}">${icon(shape)}${label}</button>`).join("");
   $("#title").textContent = data.name ? "Hola, " + data.name : "Mis Estudios";
   $("#subtitle").textContent = storageOk ? new Date().toLocaleDateString("es", { weekday:"long", day:"numeric", month:"long" })
     : "⚠️ No se puede guardar en este navegador";
@@ -494,7 +554,7 @@ const forms = {
       v => required(v, "name", "Escribe el nombre."),
       () => {
         for (const k of ["classes","notes","grades"]) data[k] = data[k].filter(x => x.subject !== item.id);
-        for (const t of data.tasks) if (t.subject === item.id) t.subject = "";
+        for (const t of [...data.tasks, ...data.docs]) if (t.subject === item.id) t.subject = "";
         openSubject = null;
       });
   },
@@ -504,10 +564,17 @@ const forms = {
     editor("classes", "clase", [["subject","Materia","select",subjectOptions()],["day","Día","select",DAYS.map((d, i) => [i, d])],["start","Empieza","time"],["end","Termina","time"],["room","Sala"]], item,
       v => { v.day = Number(v.day); if (!v.start || !v.end || v.end <= v.start) return "La hora de término debe ser después del inicio."; day = v.day; });
   },
+  contact(item = {}) {
+    editor("contacts", "contacto", [["title","Nombre"],["role","Quién es (profesor, compañera…)"],["phone","Teléfono","tel"],["mail","Correo","email"],["body","Notas","textarea"]], item,
+      v => required(v, "title", "Escribe el nombre."));
+  },
+  doc(item = { subject: "" }) {
+    editor("docs", "documento", [["title","Nombre"],["url","Enlace (https://…)","url"],["subject","Materia","select",subjectOptions(true)]], item,
+      v => { v.url = v.url.trim(); return required(v, "title", "Escribe el nombre.") || (/^https:\/\/[^\s]+\.[^\s]+/i.test(v.url) ? "" : "Pega un enlace que empiece con https://"); });
+  },
   note(item) {
-    if (needSubject()) return;
-    item ||= { subject: openSubject || data.subjects[0].id, date: today() };
-    editor("notes", "apunte", [["title","Título"],["subject","Materia","select",subjectOptions()],["date","Fecha","date"],["body","Apunte","textarea"]], item,
+    item ||= { subject: openSubject || "", date: today() };
+    editor("notes", "nota", [["title","Título"],["body","Contenido","textarea"],["subject","Materia","select",subjectOptions(true)],["date","Fecha","date"]], item,
       v => required(v, "title", "Escribe un título."));
   },
   grade(item) {
@@ -557,6 +624,21 @@ const actions = {
   newNote: () => forms.note(), editNote: id => forms.note(find("notes", id)),
   newGrade: () => forms.grade(), editGrade: id => forms.grade(find("grades", id)),
   newTask: () => forms.task(), editTask: id => forms.task(find("tasks", id)),
+  newContact: () => forms.contact(), editContact: id => forms.contact(find("contacts", id)),
+  newDoc: () => forms.doc(), editDoc: id => forms.doc(find("docs", id)),
+  calendar: async () => {
+    if (!data.tasks.some(t => !t.done && t.date >= today())) return ask("Sin pendientes", "<p>Agrega una tarea o prueba con fecha.</p>", "");
+    const file = new File([calendar()], "mis-estudios.ics", { type:"text/calendar" });
+    if (navigator.canShare?.({ files:[file] })) {
+      try { await navigator.share({ files:[file] }); return; }
+      catch (e) { if (e.name === "AbortError") return; }
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file);
+    a.download = file.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  },
   export: async () => {
     const filename = "mis-estudios-" + today() + ".json", text = JSON.stringify(data);
     /* Dentro de claude.ai la descarga pasa por el visor. */
@@ -586,7 +668,7 @@ const actions = {
   },
   import: () => $("#file").click(),
   paste: () => ask("Pegar respaldo", `<p class="sub">Reemplaza todo lo que hay ahora.</p><textarea name="text" rows="8"></textarea>`, "Restaurar", v => restore(v.text)),
-  wipe: () => ask("Borrar todo", "<p>Se borra todo de este teléfono y se desconecta el respaldo automático. La copia de internet no se toca.</p>", "Sí, borrar", () => { disconnect(); data = blank(); remember(); storageOk = true; openSubject = null; }),
+  wipe: () => ask("Borrar todo", "<p>Se borra todo (también contactos y documentos) de este teléfono y se desconecta el respaldo automático. La copia de internet no se toca.</p>", "Sí, borrar", () => { disconnect(); data = blank(); remember(); storageOk = true; openSubject = null; }),
   syncOn: () => ask("Respaldo automático",
     field(["repo","Repositorio privado (usuario/nombre)"], "") + field(["token","Código de acceso","password"], "")
     + field(["pass","Clave de respaldo (mínimo 8 letras)","password"], "") + `<p class="sub">Se configura una sola vez. Guarda la clave: sin ella no se puede recuperar.</p>`,
@@ -610,6 +692,9 @@ document.addEventListener("change", e => {
   if (["min","max","pass"].includes(key)) {
     const next = { min: data.min, max: data.max, pass: data.pass, [key]: num(e.target.value) };
     if (next[key] !== null && next.min < next.max && next.pass >= next.min && next.pass <= next.max) data[key] = next[key];
+  } else if (key === "remind1" || key === "remind2") {
+    const n = num(e.target.value);
+    if (n !== null && n >= 0 && n <= 60) data[key] = Math.round(n);
   } else data[key] = e.target.value.trim();
   save(); render();
 });

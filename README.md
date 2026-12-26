@@ -15,6 +15,7 @@ Los datos se guardan solo en el navegador de cada persona.
 En **Ajustes → Respaldo automático** se conecta un repositorio privado de GitHub con un código limitado a ese repositorio. La copia sube cifrada (AES-GCM).
 
 ## Versiones
+- **1.4:** próximos días con avisos configurables (calendario del iPhone), notas generales, contactos y documentos.
 - **1.3:** restaurar un respaldo ya no recupera cosas borradas.
 - **1.2:** respaldo automático cifrado.
 - **1.1:** nuevo diseño con colores, menú Más, editor a pantalla completa.
