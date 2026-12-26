@@ -82,11 +82,11 @@ dialog textarea{min-height:11em}
 <script>
 "use strict";
 const KEY = "mis-estudios-v1";
-const VERSION = "1.1";
+const VERSION = "1.2";
 const DAYS = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"];
 const ACCENTS = ["#4f46e5","#0f766e","#be185d","#b45309","#15803d","#1d4ed8","#7e22ce","#334155"];
 const TYPES = ["Tarea","Prueba","Examen","Trabajo","Otro"];
-const blank = () => ({ name:"", theme:"auto", accent:ACCENTS[0], min:1, max:7, pass:4,
+const blank = () => ({ name:"", theme:"auto", accent:ACCENTS[0], min:1, max:7, pass:4, prefMod:0, borrados:{},
   subjects:[], classes:[], notes:[], grades:[], tasks:[] });
 
 const $ = s => document.querySelector(s);
@@ -108,6 +108,9 @@ function clean(raw) {
   for (const k of ["subjects","classes","notes","grades","tasks"])
     d[k] = (Array.isArray(raw[k]) ? raw[k] : []).filter(x => x && typeof x === "object" && /^[a-z0-9]+$/i.test(x.id));
   d.accent = color(d.accent);
+  if (Number.isFinite(raw.prefMod)) d.prefMod = raw.prefMod;
+  d.borrados = Object.fromEntries(Object.entries(raw.borrados && typeof raw.borrados === "object" ? raw.borrados : {})
+    .filter(([k, v]) => /^[a-z0-9]+$/i.test(k) && Number.isFinite(v)));
   /* Un respaldo dañado no debe producir promedios "NaN". */
   d.grades = d.grades.map(g => ({ ...g,
     value: Number.isFinite(g.value) ? g.value : null,
@@ -125,10 +128,139 @@ try {
   }
 } catch (e) { storageOk = false; }
 
-function save() {
+function save() { track(); persist(); scheduleSync(); }
+function persist() {
   /* Si no se pudo leer lo guardado, no se sobrescribe. */
   if (!storageOk) return;
   try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { storageOk = false; }
+}
+
+/* ---------- Respaldo automático y cifrado en un repositorio privado de GitHub ---------- */
+const SYNC_KEY = "mis-estudios-sync";
+const LISTS = ["subjects","classes","notes","grades","tasks"];
+const PREFS = ["name","theme","accent","min","max","pass"];
+let sync = null, syncState = "", busy = false, again = false, timer = 0;
+try { sync = JSON.parse(localStorage.getItem(SYNC_KEY)); } catch (e) {}
+
+/* Se compara con lo último guardado para saber qué cambió y qué se borró. */
+const known = new Map();
+let knownPrefs = "";
+const body = x => JSON.stringify(Object.entries(x).filter(([k]) => k !== "mod").sort());
+const prefs = d => JSON.stringify(PREFS.map(k => d[k]));
+function remember() {
+  known.clear();
+  for (const l of LISTS) for (const x of data[l]) known.set(x.id, [body(x), x.mod || 0]);
+  knownPrefs = prefs(data);
+}
+function track() {
+  const now = Date.now(), seen = new Set();
+  for (const l of LISTS) for (const x of data[l]) {
+    seen.add(x.id);
+    const json = body(x), old = known.get(x.id);
+    if (!old || old[0] !== json) { x.mod = Math.max(now, (old?.[1] || x.mod || 0) + 1, (data.borrados[x.id] || 0) + 1); delete data.borrados[x.id]; }
+    known.set(x.id, [json, x.mod || 0]);
+  }
+  for (const [id, [, mod]] of known) if (!seen.has(id)) { data.borrados[id] = Math.max(now, mod + 1); known.delete(id); }
+  if (prefs(data) !== knownPrefs) { data.prefMod = Math.max(now, (data.prefMod || 0) + 1); knownPrefs = prefs(data); }
+}
+
+const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192)); return btoa(s); };
+const unb64 = text => Uint8Array.from(atob(text.replace(/\s/g, "")), c => c.charCodeAt(0));
+async function makeKey(pass, salt) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name:"PBKDF2", salt, iterations:310000, hash:"SHA-256" }, base, { name:"AES-GCM", length:256 }, false, ["encrypt","decrypt"]);
+}
+async function seal(obj, pass, salt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const out = await crypto.subtle.encrypt({ name:"AES-GCM", iv }, await makeKey(pass, salt), new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ v:1, salt: b64(salt), iv: b64(iv), data: b64(new Uint8Array(out)) });
+}
+async function unseal(text, pass) {
+  const box = JSON.parse(text), salt = unb64(box.salt);
+  try {
+    const out = await crypto.subtle.decrypt({ name:"AES-GCM", iv: unb64(box.iv) }, await makeKey(pass, salt), unb64(box.data));
+    return { salt, obj: JSON.parse(new TextDecoder().decode(out)) };
+  } catch (e) { throw new Error("La clave de respaldo no coincide."); }
+}
+
+/* Une dos copias: gana el cambio más nuevo y los borrados se respetan. */
+function merge(a, b) {
+  const borrados = { ...a.borrados };
+  for (const [id, t] of Object.entries(b.borrados)) borrados[id] = Math.max(t, borrados[id] || 0);
+  const newer = (b.prefMod || 0) > (a.prefMod || 0) ? b : a;
+  const out = { ...a, borrados, prefMod: newer.prefMod || 0 };
+  for (const k of PREFS) out[k] = newer[k];
+  for (const l of LISTS) {
+    const byId = new Map(a[l].map(x => [x.id, x]));
+    for (const x of b[l]) if (!byId.has(x.id) || (x.mod || 0) > (byId.get(x.id).mod || 0)) byId.set(x.id, x);
+    out[l] = [...byId.values()].filter(x => !(x.id in borrados) || (x.mod || 0) > borrados[x.id]);
+  }
+  return out;
+}
+const print = d => JSON.stringify([d.prefMod || 0, PREFS.map(k => d[k]), Object.entries(d.borrados).sort(),
+  LISTS.map(l => [...d[l]].sort((a, b) => a.id.localeCompare(b.id)).map(x => Object.entries(x).sort()))]);
+
+async function github(path, options = {}) {
+  const res = await fetch("https://api.github.com/repos/" + sync.repo + path, { cache:"no-store", ...options,
+    headers: { Accept:"application/vnd.github+json", Authorization:"Bearer " + sync.token } });
+  if (res.status === 401) throw new Error("El código de acceso no es válido o venció.");
+  if (res.status === 403) throw new Error("El código no tiene permiso, o hubo demasiados intentos.");
+  return res;
+}
+async function syncOnce() {
+  const file = "/contents/datos.json";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await github(file);
+    let remote = null, sha, salt = crypto.getRandomValues(new Uint8Array(16));
+    if (res.ok) {
+      const meta = await res.json();
+      sha = meta.sha;
+      const content = meta.content || (await (await github("/git/blobs/" + sha)).json()).content;
+      const opened = await unseal(new TextDecoder().decode(unb64(content)), sync.pass);
+      salt = opened.salt;
+      remote = clean(opened.obj);
+      if (!remote) throw new Error("La copia de internet está dañada.");
+    } else if (res.status !== 404) throw new Error("GitHub respondió " + res.status + ".");
+    else if (!(await github("")).ok) throw new Error("No se encuentra el repositorio o el código no tiene acceso.");
+
+    if (dlg.open || !sync) return false;
+    const merged = merge(data, remote || { ...blank(), prefMod:0 });
+    const changed = print(merged) !== print(data);
+    Object.assign(data, merged);
+    if (changed) { remember(); persist(); refresh(); }
+    if (remote && print(merged) === print(remote)) return true;
+
+    const put = await github(file, { method:"PUT", body: JSON.stringify({ message:"respaldo", content: btoa(await seal(merged, sync.pass, salt)), sha }) });
+    if (put.ok) return true;
+    if (put.status !== 409 && put.status !== 422) throw new Error(put.status === 404 ? "El código no tiene permiso para escribir." : "No se pudo subir (" + put.status + ").");
+  }
+  throw new Error("No se pudo subir. Se intentará de nuevo.");
+}
+function setState(text) { syncState = text; const el = $("#syncState"); if (el) el.textContent = text; }
+function refresh() { if (!["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName)) render(); }
+async function syncNow() {
+  if (!sync || !storageOk) return;
+  if (busy) { again = true; return; }
+  busy = true;
+  setState("Guardando…");
+  try {
+    if (await syncOnce()) setState("Respaldado " + new Date().toLocaleString("es", { day:"numeric", month:"short", hour:"2-digit", minute:"2-digit" }));
+    else { setState("Pendiente"); scheduleSync(); }
+  } catch (e) { setState(e instanceof TypeError ? "Sin conexión. Se subirá cuando vuelva." : e.message); }
+  busy = false;
+  if (again) { again = false; scheduleSync(); }
+}
+function scheduleSync() { if (!sync) return; clearTimeout(timer); timer = setTimeout(syncNow, 3000); }
+function connect(v) {
+  const next = { repo: v.repo.trim(), token: v.token.trim(), pass: v.pass };
+  if (!/^[\w.-]+\/[\w.-]+$/.test(next.repo) || !next.token || next.pass.length < 8) return "Revisa el repositorio, pega el código y usa una clave de 8 letras o más.";
+  sync = next;
+  try { localStorage.setItem(SYNC_KEY, JSON.stringify(sync)); } catch (e) {}
+  setTimeout(syncNow);
+}
+function disconnect() {
+  sync = null; syncState = ""; clearTimeout(timer);
+  try { localStorage.removeItem(SYNC_KEY); } catch (e) {}
 }
 
 let tab = "home", openSubject = null, day = todayIndex(), query = "";
@@ -248,7 +380,10 @@ const views = {
       + head("Tu nombre") + `<input data-set="name" value="${esc(data.name)}" placeholder="Nombre" aria-label="Nombre">`
       + head("Escala de notas")
       + [["min","Nota mínima"],["max","Nota máxima"],["pass","Nota para aprobar"]].map(([k, t]) => `<label>${t}<input type="number" step="any" data-set="${k}" value="${data[k]}"></label>`).join("")
-      + head("Respaldo") + `<p class="sub">Los datos se guardan solo en este celular. Guarda un respaldo de vez en cuando.</p>
+      + head("Respaldo automático") + (sync
+        ? `<p class="sub">Activado. <span id="syncState">${esc(syncState)}</span></p><div class="row" style="justify-content:flex-start"><button class="btn" data-act="syncNow">Respaldar ahora</button><button class="btn alt" data-act="syncOff">Desconectar</button></div>`
+        : `<p class="sub">Conéctalo una vez y la app guardará sola una copia cifrada en internet.</p><button class="btn" data-act="syncOn">Activar</button>`)
+      + head("Copia manual") + `<p class="sub">Los datos se guardan en este celular.</p>
       <div class="row" style="justify-content:flex-start"><button class="btn" data-act="export">Guardar copia</button><button class="btn alt" data-act="copy">Copiar</button>
       <button class="btn alt" data-act="import">Restaurar archivo</button><button class="btn alt" data-act="paste">Pegar respaldo</button><button class="btn del" data-act="wipe">Borrar todo</button></div>`;
   }
@@ -403,6 +538,7 @@ function restore(text) {
   let c = null;
   try { c = clean(JSON.parse(text)); } catch (e) {}
   if (!c) return "Ese texto no es un respaldo válido.";
+  c.borrados = { ...data.borrados }; c.prefMod = data.prefMod;
   data = c; openSubject = null; storageOk = true;
 }
 
@@ -448,7 +584,13 @@ const actions = {
   },
   import: () => $("#file").click(),
   paste: () => ask("Pegar respaldo", `<p class="sub">Reemplaza todo lo que hay ahora.</p><textarea name="text" rows="8"></textarea>`, "Restaurar", v => restore(v.text)),
-  wipe: () => ask("Borrar todo", "<p>Se eliminan materias, horario, apuntes, notas y tareas.</p>", "Sí, borrar", () => { data = blank(); storageOk = true; openSubject = null; })
+  wipe: () => ask("Borrar todo", "<p>Se borra todo de este teléfono y se desconecta el respaldo automático. La copia de internet no se toca.</p>", "Sí, borrar", () => { disconnect(); data = blank(); remember(); storageOk = true; openSubject = null; }),
+  syncOn: () => ask("Respaldo automático",
+    field(["repo","Repositorio privado (usuario/nombre)"], "") + field(["token","Código de acceso","password"], "")
+    + field(["pass","Clave de respaldo (mínimo 8 letras)","password"], "") + `<p class="sub">Se configura una sola vez. Guarda la clave: sin ella no se puede recuperar.</p>`,
+    "Conectar", v => connect(v)),
+  syncNow: () => { syncNow(); },
+  syncOff: () => { disconnect(); }
 };
 
 document.addEventListener("click", e => {
@@ -478,7 +620,12 @@ $("#file").addEventListener("change", async e => {
 });
 dark.addEventListener("change", applyTheme);
 
+remember();
 render();
+syncNow();
+setInterval(() => { if (!document.hidden) syncNow(); }, 60000);
+document.addEventListener("visibilitychange", () => syncNow());
+window.addEventListener?.("online", syncNow);
 /* Pide al teléfono que no borre los datos guardados. */
 navigator.storage?.persist?.().catch(() => {});
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});

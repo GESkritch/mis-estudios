@@ -11,6 +11,10 @@ Los datos se guardan solo en el navegador de cada persona.
 - **Web:** https://geskritch.github.io/mis-estudios/
 - **iPhone:** abrir el enlace en Safari, **Compartir → Agregar a pantalla de inicio**. Las actualizaciones llegan solas.
 
+## Respaldo automático (opcional)
+En **Ajustes → Respaldo automático** se conecta un repositorio privado de GitHub con un código limitado a ese repositorio. La copia sube cifrada (AES-GCM).
+
 ## Versiones
+- **1.2:** respaldo automático cifrado.
 - **1.1:** nuevo diseño con colores, menú Más, editor a pantalla completa.
 - **1.0:** primera versión.
