@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Agregar al calendario · Mis Estudios</title>
+<link rel="icon" href="assets/icon-192.png">
+<style>
+:root{color-scheme:light dark}
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:17px/1.5 system-ui,-apple-system,sans-serif;background:#f4f5fa;color:#181a24}
+@media (prefers-color-scheme:dark){body{background:#0b0d17;color:#eef0f8}}
+main{max-width:420px;padding:24px;text-align:center}
+img{border-radius:18px}h1{font-size:1.4rem}
+button,a{display:block;width:100%;box-sizing:border-box;border:0;border-radius:12px;padding:15px;margin:14px 0;font:inherit;font-weight:700;color:#fff;background:#4f46e5;text-decoration:none}
+a{background:none;color:inherit;font-weight:400;text-decoration:underline}
+</style>
+</head>
+<body>
+<main>
+<img src="assets/icon-192.png" width="80" height="80" alt="">
+<h1>Avisos de Mis Estudios</h1>
+<p id="info"></p>
+<button id="go" hidden>Agregar al calendario</button>
+<p id="help" hidden>Después toca <b>Agregar todo</b>.</p>
+<a href="./" id="back" hidden>Volver a Mis Estudios</a>
+</main>
+<script>
+"use strict";
+/* Esta página recibe el calendario detrás del # (no se envía a internet) y se lo entrega al iPhone desde Safari,
+   porque la app instalada no puede abrir la ventana "Agregar al calendario". */
+const $ = id => document.getElementById(id), installed = navigator.standalone === true;
+const raw = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+$("back").hidden = !installed;
+/* Si la misma pestaña recibe otro calendario, se lee de nuevo. */
+addEventListener("hashchange", () => location.reload());
+(async () => {
+  let text = "";
+  try {
+    const bytes = Uint8Array.from(atob(raw.slice(1).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    text = raw[0] === "1" ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text() : new TextDecoder().decode(bytes);
+  } catch (e) {}
+  const count = (text.match(/^BEGIN:VEVENT\r?$/gm) || []).length;
+  if (!text.startsWith("BEGIN:VCALENDAR") || !count) { $("info").textContent = "Abre esta página desde el botón «Poner avisos en el calendario» de la app."; return; }
+  $("info").textContent = count === 1 ? "1 pendiente con sus avisos." : count + " pendientes con sus avisos.";
+  $("go").hidden = $("help").hidden = false;
+  $("go").onclick = async () => {
+    const file = new File([text], "mis-estudios.ics", { type:"text/calendar" });
+    if (installed) {
+      try { await navigator.share({ files:[file] }); } catch (e) { if (e.name !== "AbortError") $("info").textContent = "No se pudo compartir el archivo."; }
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    if (/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)) location.href = url;
+    else { const a = document.createElement("a"); a.href = url; a.download = file.name; a.click(); }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+})();
+</script>
+</body>
+</html>
