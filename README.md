@@ -20,6 +20,7 @@ En **Ajustes → Respaldo automático** se conecta un repositorio privado de Git
 - En la app instalada en iPhone no se puede descargar ni abrir un archivo sin que la pantalla quede atascada (error 290847 de WebKit). Por eso los avisos pasan por `calendario.html`, que se abre en Safari.
 
 ## Versiones
+- **1.6:** con dos pestañas abiertas los minutos de estudio no se anotan dos veces, y al sincronizar se conservan los datos que agregue una versión más nueva.
 - **1.5:** nota necesaria según tu meta, asistencia, tarjetas de repaso, reloj de estudio, cuenta regresiva, semana completa, repasos antes de una prueba, archivar semestres y deshacer. Recupera datos dañados, avisa si el respaldo falla y se actualiza sola aunque no se cierre.
 - **1.4:** próximos días con avisos configurables (calendario del iPhone), notas generales, contactos y documentos.
 - **1.3:** restaurar un respaldo ya no recupera cosas borradas.

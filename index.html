@@ -137,7 +137,7 @@ dialog .bar{padding-top:calc(12px + env(safe-area-inset-top))}dialog form{paddin
 <script>
 "use strict";
 const KEY = "mis-estudios-v1";
-const VERSION = "1.5";
+const VERSION = "1.6";
 const DAYS = ["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"], LONG_DAYS = ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"];
 const ACCENTS = ["#4f46e5","#0f766e","#be185d","#b45309","#15803d","#1d4ed8","#7e22ce","#334155"];
 const TYPES = ["Tarea","Prueba","Examen","Trabajo","Repaso","Otro"];
@@ -176,6 +176,8 @@ function clean(raw) {
   for (const k of ["min","max","pass","remind1","remind2"]) if (Number.isFinite(raw[k])) d[k] = raw[k];
   for (const k of LISTS)
     d[k] = (Array.isArray(raw[k]) ? raw[k] : []).filter(x => x && typeof x === "object" && typeof x.id === "string" && /^[a-z0-9]+$/i.test(x.id));
+  for (const k of Object.keys(raw)) if (!(k in d) && Array.isArray(raw[k]))
+    d[k] = raw[k].filter(x => x && typeof x === "object" && typeof x.id === "string" && /^[a-z0-9]+$/i.test(x.id));
   d.accent = color(d.accent);
   if (Number.isFinite(raw.prefMod)) d.prefMod = raw.prefMod;
   d.borrados = Object.fromEntries(Object.entries(raw.borrados && typeof raw.borrados === "object" ? raw.borrados : {})
@@ -293,6 +295,8 @@ async function unseal(text, pass) {
 /* Error que no se arregla solo: hay que avisar. */
 const fatal = text => Object.assign(new Error(text), { fatal:true });
 
+/* Las listas propias y las que agregue una versión más nueva: así no se pierden al sincronizar con este aparato. */
+const listsOf = d => Object.keys(d).filter(k => Array.isArray(d[k]) && !PREFS.includes(k));
 /* Une dos copias: gana el cambio más nuevo y los borrados se respetan. */
 function merge(a, b) {
   const borrados = { ...a.borrados };
@@ -300,15 +304,15 @@ function merge(a, b) {
   const newer = (b.prefMod || 0) > (a.prefMod || 0) ? b : a;
   const out = { ...a, borrados, prefMod: newer.prefMod || 0 };
   for (const k of PREFS) out[k] = newer[k];
-  for (const l of LISTS) {
-    const byId = new Map(a[l].map(x => [x.id, x]));
-    for (const x of b[l]) if (!byId.has(x.id) || (x.mod || 0) > (byId.get(x.id).mod || 0)) byId.set(x.id, x);
+  for (const l of new Set([...listsOf(a), ...listsOf(b)])) {
+    const byId = new Map((a[l] || []).map(x => [x.id, x]));
+    for (const x of b[l] || []) if (!byId.has(x.id) || (x.mod || 0) > (byId.get(x.id).mod || 0)) byId.set(x.id, x);
     out[l] = [...byId.values()].filter(x => !(x.id in borrados) || (x.mod || 0) > borrados[x.id]);
   }
   return out;
 }
 const print = d => JSON.stringify([d.prefMod || 0, PREFS.map(k => d[k]), Object.entries(d.borrados).sort(),
-  LISTS.map(l => [...d[l]].sort((a, b) => a.id.localeCompare(b.id)).map(x => Object.entries(x).sort()))]);
+  listsOf(d).filter(l => d[l].length).sort().map(l => [l, ...[...d[l]].sort((a, b) => a.id.localeCompare(b.id)).map(x => Object.entries(x).sort())])]);
 
 async function github(path, options = {}) {
   const res = await fetch("https://api.github.com/repos/" + sync.repo + path, { cache:"no-store", ...options,
@@ -568,7 +572,8 @@ function startReview(sid, free) {
 /* ---------- Reloj de estudio: se calcula con la hora, así sigue bien aunque el iPhone pause la app ---------- */
 const REST = 5;
 let focus = { kind:"study", min:25, subject:"", end:0, left:0 }, lock = null, sound = null;
-try { const f = JSON.parse(local.get(TIMER_KEY)); if (f && f.min > 0) focus = { ...focus, ...f }; } catch (e) {}
+function readFocus() { try { const f = JSON.parse(local.get(TIMER_KEY)); if (f && f.min > 0) focus = { ...focus, ...f }; } catch (e) {} }
+readFocus();
 const keepFocus = () => { local.set(TIMER_KEY, JSON.stringify(focus)); keepAwake(); };
 const focusTotal = () => (focus.kind === "rest" ? REST : focus.min) * 60;
 const focusLeft = () => focus.end ? Math.max(0, Math.ceil((focus.end - Date.now()) / 1000)) : focus.left || focusTotal();
@@ -606,21 +611,38 @@ function startFocus(kind) {
   keepFocus();
 }
 function stopFocus() {
+  /* Si otra pestaña ya lo terminó, no se anota dos veces. */
+  readFocus();
+  if (!focus.end && !focus.left) return;
   const min = Math.floor((focusTotal() - focusLeft()) / 60);
   if (focus.kind === "study") { addSession(focus.subject, min, today()); toast(min ? `Se anotaron ${min} min de estudio.` : "Menos de un minuto: no se anotó."); }
   Object.assign(focus, { kind:"study", end:0, left:0 }); keepFocus();
 }
-function tick() {
-  if (focus.end && Date.now() >= focus.end) {
-    const { kind, end, min } = focus;
-    /* Con dos pestañas abiertas, solo la primera lo anota. */
-    let mine = true;
-    try { mine = JSON.parse(local.get(TIMER_KEY)).end === end; } catch (e) {}
-    if (kind === "study" && mine) addSession(focus.subject, min, iso(new Date(end)));
+/* Con varias pestañas, solo una a la vez puede cerrar el reloj: la primera lo anota y las demás lo ven cerrado. */
+let closing = false;
+function finishFocus() {
+  const { kind, end, min } = focus;
+  if (!end || Date.now() < end) return;
+  let mine = true;
+  try { mine = JSON.parse(local.get(TIMER_KEY)).end === end; } catch (e) {}
+  if (mine) {
+    const sid = focus.subject;
     Object.assign(focus, { kind:"study", end:0, left:0 }); keepFocus();
-    if (Date.now() - end < 60000) beep();
-    toast(kind === "study" ? `¡Listo! ${min} min de estudio. Descansa un poco.` : "Terminó el descanso.");
-    if (!dlg.open) refresh();
+    if (kind === "study") {
+      /* Antes de sumar se lee lo que otra pestaña haya guardado. */
+      const c = parse(local.get(KEY) || "");
+      if (c) { Object.assign(data, merge(data, c)); remember(); }
+      addSession(sid, min, iso(new Date(end)));
+    }
+  } else readFocus();
+  if (Date.now() - end < 60000) beep();
+  toast(kind === "study" ? `¡Listo! ${min} min de estudio. Descansa un poco.` : "Terminó el descanso.");
+  if (!dlg.open) refresh();
+}
+function tick() {
+  if (focus.end && Date.now() >= focus.end && !closing) {
+    if (navigator.locks) { closing = true; navigator.locks.request(TIMER_KEY, finishFocus).finally(() => { closing = false; }); }
+    else finishFocus();
   }
   const el = $("#clock");
   if (el) { el.textContent = clock(focusLeft()); el.closest(".ring").style.setProperty("--p", 100 * (1 - focusLeft() / focusTotal())); }
@@ -1291,6 +1313,8 @@ $("#file").addEventListener("change", async e => {
 dark.addEventListener("change", applyTheme);
 /* Otra pestaña guardó: se une en vez de pisar lo suyo. */
 window.addEventListener("storage", e => {
+  /* El reloj es uno solo: pausar o terminar en una pestaña vale para todas. */
+  if (e.key === TIMER_KEY) { readFocus(); keepAwake(); if (!dlg.open) refresh(); return; }
   const c = e.key === KEY && e.newValue && parse(e.newValue);
   if (!c) return;
   if (!LISTS.some(l => c[l].length) && !Object.keys(c.borrados).length) return location.reload();
